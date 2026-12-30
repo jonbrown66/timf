@@ -715,7 +715,7 @@ impl OverlayView {
                 .text_size(px(11.5))
                 .text_color(rgb(if active { crate::ui::theme::palette().text } else { crate::ui::theme::palette().muted }))
                 .bg(if active {
-                    rgba(0xFFFFFF18)
+                    rgba(crate::ui::theme::palette().chip_active)
                 } else {
                     rgba(0x00000000)
                 })
@@ -1210,7 +1210,7 @@ impl OverlayView {
                                 } else {
                                     crate::ui::theme::palette().muted
                                 }))
-                                .bg(rgba(0xFFFFFF0A))
+                                .bg(rgba(crate::ui::theme::palette().chip))
                                 .hover(|s| s.bg(rgba(crate::ui::theme::palette().hover)).text_color(rgb(crate::ui::theme::palette().error)))
                                 .on_click(cx.listener(|view, _, _, cx| {
                                     if view.meeting.confirm_delete_all {
@@ -2510,7 +2510,7 @@ fn meeting_action_state(
                 if primary {
                     style.bg(rgb(ACCENT_HOVER))
                 } else {
-                    style.bg(rgba(0xFFFFFF1E))
+                    style.bg(rgba(crate::ui::theme::palette().hover_strong))
                 }
             })
             .active(|style| style.opacity(0.75))

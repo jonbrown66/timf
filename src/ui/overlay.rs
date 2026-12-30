@@ -204,6 +204,8 @@ impl OverlayView {
                     tracing::error!("save meeting on exit: {error}");
                 }
             }
+            crate::asr::shutdown();
+            crate::translator_local::clear_cache();
             async {}
         })
         .detach();
@@ -216,6 +218,29 @@ impl OverlayView {
         })
         .detach();
         view.refresh_devices(cx);
+        {
+            let asr_spec = crate::asr_models::selected(view.app_config.asr.model.as_deref());
+            let inline_cloud = asr_spec.engine == crate::asr_models::Engine::Api
+                && matches!(
+                    view.app_config.asr.api_protocol,
+                    crate::config::AsrApiProtocol::Gemini
+                        | crate::config::AsrApiProtocol::AudioChat
+                );
+            if asr_spec.engine != crate::asr_models::Engine::Api
+                && crate::asr_models::ready(&view.app_config.asr, asr_spec)
+            {
+                crate::asr::prewarm(asr_spec, view.app_config.asr.clone());
+            }
+            let tr = &view.app_config.translate;
+            if !inline_cloud && tr.enabled && tr.mode == crate::config::TranslationMode::Local {
+                let tr_spec = crate::translate_model::selected(tr.local_model.as_deref());
+                if crate::translate_model::ready(tr.local_model_dir.as_deref(), tr_spec) {
+                    let path =
+                        crate::translate_model::model_path(tr.local_model_dir.as_deref(), tr_spec);
+                    crate::translator_local::prewarm(path);
+                }
+            }
+        }
         cx.spawn(async move |this, cx| {
             loop {
                 let fast = this
@@ -1616,7 +1641,7 @@ impl OverlayView {
                 .gap(px(14.))
                 .px(px(20.))
                 .py(px(11.))
-                .bg(rgba(0xFFFFFF05))
+                .bg(rgba(crate::ui::theme::palette().row_active))
                 .child(div().w(px(48.)).flex_shrink_0())
                 .child(
                     div()
@@ -1704,7 +1729,7 @@ impl OverlayView {
                                 .rounded(px(3.))
                                 .px(px(4.))
                                 .text_size(px(11.))
-                                .text_color(rgba(0x9B9BA3AA))
+                                .text_color(rgb(crate::ui::theme::palette().muted))
                                 .hover(|s| {
                                     s.text_color(rgb(crate::ui::theme::palette().text))
                                         .bg(rgba(crate::ui::theme::palette().hover))
@@ -1759,7 +1784,7 @@ impl OverlayView {
                                     .py(px(3.))
                                     .rounded(px(4.))
                                     .bg(rgba(crate::ui::theme::palette().hover))
-                                    .hover(|s| s.bg(rgba(0xFFFFFF1C)))
+                                    .hover(|s| s.bg(rgba(crate::ui::theme::palette().hover_strong)))
                                     .text_size(px(11.5))
                                     .text_color(rgb(crate::ui::theme::palette().text))
                                     .child("取消")
@@ -1779,7 +1804,7 @@ impl OverlayView {
                         .text_color(if translation.is_empty() {
                             rgb(crate::ui::theme::palette().text)
                         } else {
-                            rgba(0xFFFFFF9E)
+                            rgba(crate::ui::theme::palette().text_secondary)
                         })
                         .child(if record.truncated {
                             format!("{} …", record.original)
@@ -1826,7 +1851,7 @@ impl OverlayView {
                             .text_size(px(11.))
                             .text_color(rgb(crate::ui::theme::palette().text))
                             .bg(rgba(crate::ui::theme::palette().hover))
-                            .hover(|s| s.bg(rgba(0xFFFFFF20)))
+                            .hover(|s| s.bg(rgba(crate::ui::theme::palette().hover_strong)))
                             .child("重试翻译")
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.retry_record_translation(record_id, cx);
@@ -1844,7 +1869,9 @@ impl OverlayView {
             .gap(px(14.))
             .px(px(20.))
             .py(px(11.))
-            .when(is_current, |d| d.bg(rgba(0xFFFFFF05)))
+            .when(is_current, |d| {
+                d.bg(rgba(crate::ui::theme::palette().row_active))
+            })
             .child(
                 div()
                     .w(px(48.))
@@ -1923,7 +1950,7 @@ fn icon_action(
             } else if primary {
                 style.bg(rgb(ACCENT_HOVER))
             } else {
-                style.bg(rgba(0xFFFFFF14))
+                style.bg(rgba(crate::ui::theme::palette().hover))
             }
         })
         .active(|style| style.opacity(0.72))
@@ -1960,7 +1987,7 @@ fn icon_toggle(
         })
         .hover(|style| {
             style
-                .bg(rgba(0xFFFFFF14))
+                .bg(rgba(crate::ui::theme::palette().hover))
                 .text_color(rgb(crate::ui::theme::palette().text))
         })
         .active(|style| style.opacity(0.72))
@@ -2003,7 +2030,7 @@ fn icon_tab(
         })
         .hover(|style| {
             style
-                .bg(rgba(0xFFFFFF0F))
+                .bg(rgba(crate::ui::theme::palette().hover))
                 .text_color(rgb(crate::ui::theme::palette().text))
         })
         .active(|style| style.opacity(0.72))

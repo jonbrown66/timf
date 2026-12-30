@@ -672,14 +672,20 @@ impl SettingsView {
         } else {
             "我们去那边看看吧。"
         };
-        block.child(
+        let block = block.child(
             div()
                 .text_center()
                 .text_size(px(config.subtitle.font_size_px))
                 .text_color(rgb(config.subtitle.text_color))
                 .line_clamp(config.subtitle.max_lines)
                 .child(text),
-        )
+        );
+        div()
+            .w_full()
+            .rounded(px(9.))
+            .bg(rgba(theme::palette().preview_backdrop))
+            .overflow_hidden()
+            .child(block)
     }
 
     fn select_local_model(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -1008,7 +1014,7 @@ impl SettingsView {
                                     .path("icons/check.svg")
                                     .size(px(14.))
                                     .flex_shrink_0()
-                                    .text_color(rgb(0xFFFFFF)),
+                                    .text_color(rgb(theme::palette().text)),
                             )
                         })
                         .on_click(cx.listener(move |view, _, window, cx| {
@@ -1592,6 +1598,10 @@ impl Render for SettingsView {
                     .unwrap_or((None, None, false));
                 let selected = crate::asr_models::selected(config.asr.model.as_deref());
                 let mut model_group = div()
+                    .w_full()
+                    .min_w_0()
+                    .px(px(2.))
+                    .py(px(1.))
                     .flex()
                     .flex_col()
                     .gap(px(CONTROL_GAP))
@@ -1695,12 +1705,20 @@ impl Render for SettingsView {
                             .id(ElementId::Name(format!("asr-model-{}", spec.id).into()))
                             .px_2()
                             .py(px(7.))
-                            .rounded(px(6.))
+                            .rounded(px(7.))
                             .border_1()
                             .border_color(if is_selected {
-                                rgba((ACCENT << 8) | 0xFF)
+                                rgb(ACCENT)
                             } else {
-                                rgba(0x00000000)
+                                rgba(theme::palette().panel_border)
+                            })
+                            .when(is_selected, |card| {
+                                card.shadow(vec![BoxShadow {
+                                    color: rgb(ACCENT).into(),
+                                    offset: point(px(0.), px(0.)),
+                                    blur_radius: px(0.),
+                                    spread_radius: px(0.5),
+                                }])
                             })
                             .bg(if is_selected {
                                 rgba(theme::palette().select_bg)
@@ -1927,7 +1945,7 @@ impl Render for SettingsView {
                                         div()
                                             .size(px(16.))
                                             .rounded(px(8.))
-                                            .bg(rgb(theme::palette().text))
+                                            .bg(rgb(ON_ACCENT))
                                             .relative()
                                             .left(px(if self.draft.enabled { 16. } else { 0. })),
                                     )
@@ -1942,7 +1960,14 @@ impl Render for SettingsView {
                     let directory = (!directory.is_empty()).then(|| PathBuf::from(directory));
                     let selected_id =
                         crate::translate_model::selected(self.draft.local_model.as_deref()).id;
-                    let mut models = div().flex().flex_col().gap_1();
+                    let mut models = div()
+                        .w_full()
+                        .min_w_0()
+                        .px(px(2.))
+                        .py(px(1.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.));
                     for spec in crate::translate_model::MODELS.iter() {
                         let selected = spec.id == selected_id;
                         let ready = crate::translate_model::ready(directory.as_deref(), spec);
@@ -1977,12 +2002,20 @@ impl Render for SettingsView {
                                     .id(ElementId::Name(format!("local-model-{}", spec.id).into()))
                                     .px_2()
                                     .py(px(7.))
-                                    .rounded(px(6.))
+                                    .rounded(px(7.))
                                     .border_1()
                                     .border_color(if selected {
-                                        rgba((ACCENT << 8) | 0xFF)
+                                        rgb(ACCENT)
                                     } else {
-                                        rgba(0x00000000)
+                                        rgba(theme::palette().panel_border)
+                                    })
+                                    .when(selected, |card| {
+                                        card.shadow(vec![BoxShadow {
+                                            color: rgb(ACCENT).into(),
+                                            offset: point(px(0.), px(0.)),
+                                            blur_radius: px(0.),
+                                            spread_radius: px(0.5),
+                                        }])
                                     })
                                     .bg(if selected {
                                         rgba(theme::palette().select_bg)

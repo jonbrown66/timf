@@ -2,9 +2,11 @@
 
 use std::ffi::CString;
 use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result};
 use llama_cpp_2::context::LlamaContext;
@@ -23,7 +25,238 @@ use sherpa_onnx::{
 
 use crate::asr_models::{AsrModelSpec, Engine};
 
-const QWEN_CTX: u32 = 4096;
+/// 5–10 s audio chunks + bounded hotwords + 256 output tokens stay well inside 1536,
+/// cutting KV cache allocation & zeroing by ~62.5% compared to 4096.
+const QWEN_CTX: u32 = 1536;
+const MAX_QWEN_HOTWORDS_CHARS: usize = 256;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CacheKey {
+    model_id: &'static str,
+    model_dir: PathBuf,
+    threads: usize,
+    use_gpu: bool,
+    fingerprint: Vec<(u64, Option<SystemTime>)>,
+}
+
+struct CachedRecognizer {
+    key: CacheKey,
+    recognizer: Recognizer,
+}
+
+struct CacheSlot {
+    entry: Option<CachedRecognizer>,
+    generation: u64,
+}
+
+static MODEL_CACHE: Mutex<CacheSlot> = Mutex::new(CacheSlot {
+    entry: None,
+    generation: 0,
+});
+static LOAD_LOCK: Mutex<()> = Mutex::new(());
+static ASR_LOADING_GATE: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+
+fn model_fingerprint(dir: &Path, spec: &AsrModelSpec) -> Vec<(u64, Option<SystemTime>)> {
+    spec.files
+        .iter()
+        .map(|file| {
+            dir.join(file.name)
+                .metadata()
+                .map(|m| (m.len(), m.modified().ok()))
+                .unwrap_or((0, None))
+        })
+        .collect()
+}
+
+pub(crate) fn is_shutting_down() -> bool {
+    SHUTTING_DOWN.load(Ordering::Acquire)
+}
+
+/// Signal background prewarm threads to stop and drop any cached ASR model outside the lock.
+pub fn shutdown() {
+    SHUTTING_DOWN.store(true, Ordering::Release);
+    let (_, cvar) = &ASR_LOADING_GATE;
+    cvar.notify_all();
+    clear_cache();
+}
+
+/// RAII guard tracking active cold ASR model loading so local translation can stagger disk I/O.
+pub(crate) struct LoadingGuard(());
+
+impl Drop for LoadingGuard {
+    fn drop(&mut self) {
+        let (lock, cvar) = &ASR_LOADING_GATE;
+        let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            cvar.notify_all();
+        }
+    }
+}
+
+pub(crate) fn begin_loading() -> LoadingGuard {
+    let (lock, _) = &ASR_LOADING_GATE;
+    let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
+    *count += 1;
+    LoadingGuard(())
+}
+
+/// Wait briefly while an uncached ASR model is loading from disk so two 1 GB+
+/// GGUF loads do not thrash SSD bandwidth at the same time.
+pub(crate) fn wait_while_loading(max_wait: Duration, cancelled: impl Fn() -> bool) {
+    let (lock, cvar) = &ASR_LOADING_GATE;
+    let deadline = Instant::now() + max_wait;
+    let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
+    while *count > 0 && !cancelled() && !is_shutting_down() {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        let step = remaining.min(Duration::from_millis(50));
+        let (guard, _) = cvar
+            .wait_timeout(count, step)
+            .unwrap_or_else(|e| e.into_inner());
+        count = guard;
+    }
+}
+
+/// Tune CPU thread count for the selected ASR engine without inverting higher explicit values.
+pub(crate) fn effective_threads(spec: &AsrModelSpec, configured: usize) -> usize {
+    if matches!(spec.engine, Engine::Qwen3) {
+        let auto = std::thread::available_parallelism()
+            .map(|n| (n.get() / 2).clamp(2, 6))
+            .unwrap_or(4);
+        configured.max(auto)
+    } else {
+        configured.max(1)
+    }
+}
+
+fn cache_key(
+    spec: &AsrModelSpec,
+    config: &crate::config::AsrConfig,
+    threads: usize,
+    use_gpu: bool,
+) -> CacheKey {
+    let model_dir = crate::asr_models::model_dir(config, spec);
+    let fingerprint = model_fingerprint(&model_dir, spec);
+    CacheKey {
+        model_id: spec.id,
+        model_dir,
+        threads: effective_threads(spec, threads),
+        use_gpu,
+        fingerprint,
+    }
+}
+
+fn take_cached(key: &CacheKey) -> Option<(Recognizer, u64)> {
+    let (hit, evicted) = {
+        let mut slot = MODEL_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.entry.as_ref().is_some_and(|cached| cached.key == *key) {
+            let generation = slot.generation;
+            (
+                slot.entry
+                    .take()
+                    .map(|cached| (cached.recognizer, generation)),
+                None,
+            )
+        } else {
+            // Evict any stale model for a different key so switching models frees RAM/VRAM.
+            (None, slot.entry.take())
+        }
+    };
+    drop(evicted);
+    hit
+}
+
+fn store_cached(key: CacheKey, recognizer: Recognizer, expected_generation: u64) {
+    let replaced = {
+        let mut slot = MODEL_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.generation == expected_generation && !is_shutting_down() {
+            slot.entry.replace(CachedRecognizer { key, recognizer })
+        } else {
+            Some(CachedRecognizer { key, recognizer })
+        }
+    };
+    drop(replaced);
+}
+
+fn cache_generation() -> u64 {
+    MODEL_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .generation
+}
+
+/// Fast check for whether the selected local ASR model is already warm in memory.
+pub fn is_cached(spec: &AsrModelSpec, config: &crate::config::AsrConfig) -> bool {
+    if matches!(spec.engine, Engine::Api) {
+        return false;
+    }
+    let want_gpu = matches!(spec.engine, Engine::Qwen3) && crate::llama_backend::gpu_enabled();
+    let expected = cache_key(spec, config, config.num_threads, want_gpu);
+    let slot = MODEL_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    slot.entry
+        .as_ref()
+        .is_some_and(|cached| cached.key == expected)
+}
+
+/// Release any resident ASR model outside the mutex lock.
+pub fn clear_cache() {
+    let evicted = {
+        let mut slot = MODEL_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        slot.generation = slot.generation.wrapping_add(1);
+        slot.entry.take()
+    };
+    drop(evicted);
+}
+
+/// Quietly pre-load the selected local ASR model in a background thread at app startup
+/// so the first Start click does not pay the full cold disk load.
+pub fn prewarm(spec: &'static AsrModelSpec, config: crate::config::AsrConfig) {
+    if is_shutting_down()
+        || matches!(spec.engine, Engine::Api)
+        || !crate::asr_models::ready(&config, spec)
+        || is_cached(spec, &config)
+    {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("timf-asr-prewarm".into())
+        .spawn(move || {
+            let _load_guard = LOAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            if is_shutting_down() || is_cached(spec, &config) {
+                return;
+            }
+            let _gate = begin_loading();
+            let generation = cache_generation();
+            let started = Instant::now();
+            let loaded = Recognizer::with_fallback(spec, |use_gpu| {
+                let key = cache_key(spec, &config, config.num_threads, use_gpu);
+                let rec = Recognizer::load(spec, &config, key.threads, use_gpu)?;
+                Ok((key, rec))
+            });
+            match loaded {
+                Ok((key, rec)) => {
+                    if is_shutting_down() {
+                        drop(rec);
+                        return;
+                    }
+                    tracing::info!(
+                        model = spec.id,
+                        use_gpu = key.use_gpu,
+                        threads = key.threads,
+                        elapsed_ms = started.elapsed().as_millis(),
+                        "ASR model prewarmed"
+                    );
+                    store_cached(key, rec, generation);
+                }
+                Err(err) => {
+                    tracing::warn!(model = spec.id, "ASR prewarm skipped: {err:#}");
+                }
+            }
+        });
+}
 
 pub struct Recognizer {
     engine: EngineImpl,
@@ -41,10 +274,22 @@ struct QwenAsr {
     model: LlamaModel,
     mtmd: Mutex<MtmdContext>,
     template: LlamaChatTemplate,
-    hotwords: Vec<String>,
-    language: Option<String>,
     threads: i32,
     use_gpu: bool,
+}
+
+struct RestoreRecognizer {
+    key: CacheKey,
+    generation: u64,
+    recognizer: Option<Recognizer>,
+}
+
+impl Drop for RestoreRecognizer {
+    fn drop(&mut self) {
+        if let Some(recognizer) = self.recognizer.take() {
+            store_cached(self.key.clone(), recognizer, self.generation);
+        }
+    }
 }
 
 impl Recognizer {
@@ -52,15 +297,14 @@ impl Recognizer {
         spec: &AsrModelSpec,
         config: &crate::config::AsrConfig,
         threads: usize,
-        language: Option<String>,
-        hotwords: Vec<String>,
+        _language: Option<String>,
+        _hotwords: Vec<String>,
     ) -> Result<Self> {
-        Self::with_fallback(spec, |use_gpu| {
-            Self::load(spec, config, threads, &language, &hotwords, use_gpu)
-        })
+        let threads = effective_threads(spec, threads);
+        Self::with_fallback(spec, |use_gpu| Self::load(spec, config, threads, use_gpu))
     }
 
-    /// Keep the initialized context with its model for the lifetime of the worker.
+    /// Reuse a resident model when possible and return it to the process cache on exit.
     pub fn with_session<T>(
         spec: &AsrModelSpec,
         config: &crate::config::AsrConfig,
@@ -70,11 +314,53 @@ impl Recognizer {
         run: impl FnOnce(RecognizerSession<'_>) -> T,
     ) -> Result<T> {
         let mut run = Some(run);
+        let eff_threads = effective_threads(spec, threads);
         Self::with_fallback(spec, |use_gpu| {
-            let recognizer = Self::load(spec, config, threads, &language, &hotwords, use_gpu)?;
-            let session = recognizer.session().context("创建 ASR 推理上下文")?;
-            tracing::info!(model = spec.id, use_gpu, "ASR session initialized");
-            Ok(run.take().unwrap()(session))
+            let key = cache_key(spec, config, eff_threads, use_gpu);
+            let started = Instant::now();
+            let (recognizer, generation, cache_hit) = {
+                let _load_guard = LOAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some((cached, gen_id)) = take_cached(&key) {
+                    (cached, gen_id, true)
+                } else {
+                    let _gate = begin_loading();
+                    let gen_id = cache_generation();
+                    let loaded = Self::load(spec, config, eff_threads, use_gpu)?;
+                    (loaded, gen_id, false)
+                }
+            };
+            let mut holder = RestoreRecognizer {
+                key,
+                generation,
+                recognizer: Some(recognizer),
+            };
+            let mut session_ok = false;
+            let outcome = {
+                let rec_ref = holder.recognizer.as_ref().unwrap();
+                match rec_ref
+                    .session_with(language.clone(), hotwords.clone())
+                    .context("创建 ASR 推理上下文")
+                {
+                    Ok(session) => {
+                        session_ok = true;
+                        tracing::info!(
+                            model = spec.id,
+                            use_gpu,
+                            threads = eff_threads,
+                            cache_hit,
+                            elapsed_ms = started.elapsed().as_millis(),
+                            "ASR session initialized"
+                        );
+                        Ok(run.take().unwrap()(session))
+                    }
+                    Err(err) => Err(err),
+                }
+            };
+            if !session_ok {
+                // Do not cache a model whose context allocation failed (e.g. GPU OOM).
+                holder.recognizer = None;
+            }
+            outcome
         })
     }
 
@@ -102,8 +388,6 @@ impl Recognizer {
         spec: &AsrModelSpec,
         config: &crate::config::AsrConfig,
         threads: usize,
-        language: &Option<String>,
-        hotwords: &[String],
         use_gpu: bool,
     ) -> Result<Self> {
         match spec.engine {
@@ -214,8 +498,6 @@ impl Recognizer {
                         model,
                         mtmd: Mutex::new(mtmd),
                         template,
-                        hotwords: hotwords.to_vec(),
-                        language: language.clone(),
                         threads: threads.max(1) as i32,
                         use_gpu,
                     }),
@@ -242,6 +524,14 @@ impl Recognizer {
 
     /// Create a reusable decoding session (caches Qwen3-ASR's KV allocation).
     pub fn session(&self) -> Result<RecognizerSession<'_>> {
+        self.session_with(None, Vec::new())
+    }
+
+    pub fn session_with(
+        &self,
+        language: Option<String>,
+        hotwords: Vec<String>,
+    ) -> Result<RecognizerSession<'_>> {
         let qwen_ctx = match &self.engine {
             EngineImpl::Sherpa(_) => None,
             EngineImpl::Qwen(qwen) => Some(qwen.new_context()?),
@@ -249,6 +539,8 @@ impl Recognizer {
         Ok(RecognizerSession {
             recognizer: self,
             qwen_ctx,
+            language,
+            hotwords,
         })
     }
 
@@ -262,6 +554,8 @@ impl Recognizer {
 pub struct RecognizerSession<'a> {
     recognizer: &'a Recognizer,
     qwen_ctx: Option<LlamaContext<'a>>,
+    language: Option<String>,
+    hotwords: Vec<String>,
 }
 
 impl<'a> RecognizerSession<'a> {
@@ -298,7 +592,13 @@ impl<'a> RecognizerSession<'a> {
                     Some(ctx) => ctx,
                     None => self.qwen_ctx.insert(qwen.new_context()?),
                 };
-                let res = qwen.transcribe_with_ctx(ctx, samples_16k, cancelled);
+                let res = qwen.transcribe_with_ctx(
+                    ctx,
+                    samples_16k,
+                    self.language.as_deref(),
+                    &self.hotwords,
+                    cancelled,
+                );
                 if res.is_err() {
                     // Discard potentially tainted context state on decode error.
                     self.qwen_ctx = None;
@@ -327,6 +627,8 @@ impl QwenAsr {
         &self,
         ctx: &mut LlamaContext<'_>,
         samples: &[f32],
+        language: Option<&str>,
+        hotwords: &[String],
         cancelled: impl Fn() -> bool,
     ) -> Result<Option<String>> {
         let mut mtmd = self
@@ -337,14 +639,20 @@ impl QwenAsr {
         let marker = mtmd_default_marker();
         // Qwen3-ASR takes recognition context in the system message and an
         // optional language prefix in the assistant turn, as in its official API.
+        // Keep hotwords bounded so prompt + audio tokens + 256 output stay inside QWEN_CTX.
+        let bounded_hotwords: String = hotwords
+            .join(", ")
+            .chars()
+            .take(MAX_QWEN_HOTWORDS_CHARS)
+            .collect();
         let messages = [
-            LlamaChatMessage::new("system".to_owned(), self.hotwords.join(", "))?,
+            LlamaChatMessage::new("system".to_owned(), bounded_hotwords)?,
             LlamaChatMessage::new("user".to_owned(), marker.to_owned())?,
         ];
         let mut prompt = self
             .model
             .apply_chat_template(&self.template, &messages, true)?;
-        prompt.push_str(language_prefix(self.language.as_deref()));
+        prompt.push_str(language_prefix(language));
         if cancelled() {
             return Ok(None);
         }
@@ -409,5 +717,17 @@ mod tests {
         assert_eq!(language_prefix(Some("ko")), "language Korean<asr_text>");
         assert_eq!(language_prefix(Some("ja")), "language Japanese<asr_text>");
         assert_eq!(language_prefix(Some("en")), "language English<asr_text>");
+    }
+
+    #[test]
+    fn qwen_context_is_compact_and_threads_scale_up() {
+        assert_eq!(QWEN_CTX, 1536);
+        let qwen = crate::asr_models::selected(Some("qwen3-asr-0.6b"));
+        let t2 = effective_threads(qwen, 2);
+        let t4 = effective_threads(qwen, 4);
+        assert!(t2 >= 2);
+        assert!(t4 >= t2);
+        let firered = crate::asr_models::selected(Some("firered-asr2"));
+        assert_eq!(effective_threads(firered, 2), 2);
     }
 }

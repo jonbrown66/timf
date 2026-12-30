@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
-use std::sync::{Arc, mpsc};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context as _, Result, bail};
 use async_channel::{Receiver, Sender as EventSender};
@@ -24,6 +24,187 @@ use crate::audio::AudioSource;
 use crate::config::GlossaryEntry;
 use crate::subtitle::SubtitleEvent;
 use crate::translator::{TranslationCancel, TranslationContextLine, TranslationRequest};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CacheKey {
+    model_path: PathBuf,
+    use_gpu: bool,
+    fingerprint: (u64, Option<SystemTime>),
+}
+
+fn file_fingerprint(path: &Path) -> (u64, Option<SystemTime>) {
+    path.metadata()
+        .map(|m| (m.len(), m.modified().ok()))
+        .unwrap_or((0, None))
+}
+
+struct CachedModel {
+    key: CacheKey,
+    model: LlamaModel,
+}
+
+struct CacheSlot {
+    entry: Option<CachedModel>,
+    generation: u64,
+}
+
+static MODEL_CACHE: Mutex<CacheSlot> = Mutex::new(CacheSlot {
+    entry: None,
+    generation: 0,
+});
+static LOAD_LOCK: Mutex<()> = Mutex::new(());
+
+struct RestoreModel {
+    key: CacheKey,
+    generation: u64,
+    model: Option<LlamaModel>,
+}
+
+impl Drop for RestoreModel {
+    fn drop(&mut self) {
+        if let Some(model) = self.model.take() {
+            let replaced = {
+                let mut slot = MODEL_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                if slot.generation == self.generation && !crate::asr::is_shutting_down() {
+                    slot.entry.replace(CachedModel {
+                        key: self.key.clone(),
+                        model,
+                    })
+                } else {
+                    Some(CachedModel {
+                        key: self.key.clone(),
+                        model,
+                    })
+                }
+            };
+            drop(replaced);
+        }
+    }
+}
+
+fn take_cached(key: &CacheKey) -> Option<(LlamaModel, u64)> {
+    let (hit, evicted) = {
+        let mut slot = MODEL_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.entry.as_ref().is_some_and(|cached| cached.key == *key) {
+            let generation = slot.generation;
+            (
+                slot.entry.take().map(|cached| (cached.model, generation)),
+                None,
+            )
+        } else {
+            (None, slot.entry.take())
+        }
+    };
+    drop(evicted);
+    hit
+}
+
+fn cache_generation() -> u64 {
+    MODEL_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .generation
+}
+
+pub fn is_cached(model_path: &Path) -> bool {
+    let want_gpu = crate::llama_backend::gpu_enabled();
+    let expected = CacheKey {
+        model_path: model_path.to_path_buf(),
+        use_gpu: want_gpu,
+        fingerprint: file_fingerprint(model_path),
+    };
+    let slot = MODEL_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    slot.entry
+        .as_ref()
+        .is_some_and(|cached| cached.key == expected)
+}
+
+/// Release any resident local translation model outside the mutex lock.
+pub fn clear_cache() {
+    let evicted = {
+        let mut slot = MODEL_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        slot.generation = slot.generation.wrapping_add(1);
+        slot.entry.take()
+    };
+    drop(evicted);
+}
+
+/// Quietly prewarm the local translation model after any active ASR load finishes.
+pub fn prewarm(model_path: PathBuf) {
+    if crate::asr::is_shutting_down() || !model_path.is_file() || is_cached(&model_path) {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("timf-translate-prewarm".into())
+        .spawn(move || {
+            // Let ASR finish cold disk loading first to avoid I/O contention.
+            crate::asr::wait_while_loading(Duration::from_secs(30), crate::asr::is_shutting_down);
+            if crate::asr::is_shutting_down() {
+                return;
+            }
+            let _load_guard = LOAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            if crate::asr::is_shutting_down() || is_cached(&model_path) {
+                return;
+            }
+            let Ok(backend) = crate::llama_backend::shared() else {
+                return;
+            };
+            let want_gpu = crate::llama_backend::gpu_enabled();
+            let generation = cache_generation();
+            let started = Instant::now();
+            let loaded = if want_gpu {
+                load_model(backend, &model_path, true)
+                    .map(|m| (m, true))
+                    .or_else(|_| load_model(backend, &model_path, false).map(|m| (m, false)))
+            } else {
+                load_model(backend, &model_path, false).map(|m| (m, false))
+            };
+            match loaded {
+                Ok((model, use_gpu)) => {
+                    if crate::asr::is_shutting_down() {
+                        drop(model);
+                        return;
+                    }
+                    tracing::info!(
+                        model = %model_path.display(),
+                        use_gpu,
+                        elapsed_ms = started.elapsed().as_millis(),
+                        "local translation model prewarmed"
+                    );
+                    let fingerprint = file_fingerprint(&model_path);
+                    let replaced = {
+                        let mut slot = MODEL_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                        if slot.generation == generation && !crate::asr::is_shutting_down() {
+                            slot.entry.replace(CachedModel {
+                                key: CacheKey {
+                                    model_path,
+                                    use_gpu,
+                                    fingerprint,
+                                },
+                                model,
+                            })
+                        } else {
+                            Some(CachedModel {
+                                key: CacheKey {
+                                    model_path,
+                                    use_gpu,
+                                    fingerprint,
+                                },
+                                model,
+                            })
+                        }
+                    };
+                    drop(replaced);
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        model = %model_path.display(),
+                        "local translation prewarm skipped: {err:#}"
+                    );
+                }
+            }
+        });
+}
 
 pub(crate) fn start(
     model_path: PathBuf,
@@ -90,9 +271,56 @@ fn new_context<'a>(
         .context("本地翻译上下文创建失败")
 }
 
+fn checkout_or_load(
+    backend: &llama_cpp_2::llama_backend::LlamaBackend,
+    model_path: &Path,
+    use_gpu: bool,
+    cancel: &TranslationCancel,
+) -> Result<(RestoreModel, bool)> {
+    let key = CacheKey {
+        model_path: model_path.to_path_buf(),
+        use_gpu,
+        fingerprint: file_fingerprint(model_path),
+    };
+    if !is_cached(model_path) {
+        // Stagger disk I/O behind any in-progress cold ASR model load.
+        crate::asr::wait_while_loading(Duration::from_secs(20), || cancel.is_cancelled());
+    }
+    anyhow::ensure!(!cancel.is_cancelled(), "本地翻译已取消");
+    let _load_guard = LOAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    anyhow::ensure!(!cancel.is_cancelled(), "本地翻译已取消");
+    if let Some((cached, generation)) = take_cached(&key) {
+        return Ok((
+            RestoreModel {
+                key,
+                generation,
+                model: Some(cached),
+            },
+            true,
+        ));
+    }
+    let generation = cache_generation();
+    let model = load_model(backend, model_path, use_gpu)?;
+    Ok((
+        RestoreModel {
+            key,
+            generation,
+            model: Some(model),
+        },
+        false,
+    ))
+}
+
 fn with_loaded_model<T>(
     model_path: &Path,
-    mut f: impl FnMut(&LlamaModel, &mut llama_cpp_2::context::LlamaContext<'_>, i32, bool) -> Result<T>,
+    cancel: &TranslationCancel,
+    mut f: impl FnMut(
+        &LlamaModel,
+        &mut llama_cpp_2::context::LlamaContext<'_>,
+        i32,
+        bool,
+        bool,
+    ) -> Result<T>,
 ) -> Result<T> {
     let backend = crate::llama_backend::shared()?;
     let threads = std::thread::available_parallelism()
@@ -100,11 +328,20 @@ fn with_loaded_model<T>(
         .unwrap_or(4);
     let want_gpu = crate::llama_backend::gpu_enabled();
     if want_gpu {
-        match load_model(backend, model_path, true).and_then(|model| {
-            let mut ctx = new_context(backend, &model, threads, true)?;
-            f(&model, &mut ctx, threads, true)
+        match checkout_or_load(backend, model_path, true, cancel).and_then(|(mut holder, hit)| {
+            let outcome = {
+                let model = holder.model.as_ref().unwrap();
+                let mut ctx = new_context(backend, model, threads, true)?;
+                f(model, &mut ctx, threads, true, hit)
+            };
+            if outcome.is_err() {
+                // Avoid returning a GPU model that failed context creation / execution back to cache.
+                holder.model = None;
+            }
+            outcome
         }) {
             Ok(outcome) => return Ok(outcome),
+            Err(_) if cancel.is_cancelled() => bail!("本地翻译已取消"),
             Err(gpu_error) => {
                 tracing::warn!(
                     "local translation GPU initialization failed; falling back to CPU: {gpu_error:#}"
@@ -112,9 +349,16 @@ fn with_loaded_model<T>(
             }
         }
     }
-    let model = load_model(backend, model_path, false)?;
-    let mut ctx = new_context(backend, &model, threads, false)?;
-    f(&model, &mut ctx, threads, false)
+    let (mut holder, hit) = checkout_or_load(backend, model_path, false, cancel)?;
+    let outcome = {
+        let model = holder.model.as_ref().unwrap();
+        let mut ctx = new_context(backend, model, threads, false)?;
+        f(model, &mut ctx, threads, false, hit)
+    };
+    if outcome.is_err() && !cancel.is_cancelled() {
+        holder.model = None;
+    }
+    outcome
 }
 
 fn run(
@@ -125,92 +369,99 @@ fn run(
     events: EventSender<SubtitleEvent>,
     cancel: Arc<TranslationCancel>,
 ) {
-    if let Err(error) = with_loaded_model(&model_path, |model, ctx, threads, use_gpu| {
-        tracing::info!(
-            model = %model_path.display(),
-            threads,
-            use_gpu,
-            n_ctx = ctx.n_ctx(),
-            "local translation model loaded"
-        );
-        let mut histories: HashMap<AudioSource, Vec<HistoryEntry>> = HashMap::new();
+    let started_load = Instant::now();
+    if let Err(error) = with_loaded_model(
+        &model_path,
+        &cancel,
+        |model, ctx, threads, use_gpu, cache_hit| {
+            tracing::info!(
+                model = %model_path.display(),
+                threads,
+                use_gpu,
+                cache_hit,
+                load_ms = started_load.elapsed().as_millis(),
+                n_ctx = ctx.n_ctx(),
+                "local translation model loaded"
+            );
+            let mut histories: HashMap<AudioSource, Vec<HistoryEntry>> = HashMap::new();
 
-        while !cancel.is_cancelled() {
-            let Ok(request) = requests.recv_blocking() else {
-                break;
-            };
-            if cancel.is_cancelled() {
-                break;
-            }
-            let history = histories.entry(request.source).or_default();
-            let started = Instant::now();
-            let mut first_visible_ms = None;
-            match translate_one(
-                model,
-                ctx,
-                &request,
-                history,
-                &glossary,
-                &target_language,
-                &cancel,
-                |text| {
-                    first_visible_ms.get_or_insert_with(|| started.elapsed().as_millis());
-                    cancel.publish(
-                        &events,
-                        SubtitleEvent::Translation {
-                            session_id: request.session_id,
-                            id: request.id,
-                            generation: request.generation,
-                            text,
-                        },
-                    );
-                },
-            ) {
-                Ok(text) => {
-                    tracing::info!(
-                        id = request.id,
-                        elapsed_ms = started.elapsed().as_millis(),
-                        first_visible_ms =
-                            first_visible_ms.unwrap_or_else(|| started.elapsed().as_millis()),
-                        chars = text.chars().count(),
-                        "local translation finished"
-                    );
-                    push_history(history, request.id, request.original, &text);
-                    cancel.publish(
-                        &events,
-                        SubtitleEvent::Translation {
-                            session_id: request.session_id,
-                            id: request.id,
-                            generation: request.generation,
-                            text,
-                        },
-                    );
-                    cancel.publish(
-                        &events,
-                        SubtitleEvent::TranslationFinished {
-                            session_id: request.session_id,
-                            id: request.id,
-                            generation: request.generation,
-                            error: None,
-                        },
-                    );
+            while !cancel.is_cancelled() {
+                let Ok(request) = requests.recv_blocking() else {
+                    break;
+                };
+                if cancel.is_cancelled() {
+                    break;
                 }
-                Err(error) => {
-                    tracing::warn!(id = request.id, "local translation failed: {error:#}");
-                    cancel.publish(
-                        &events,
-                        SubtitleEvent::TranslationFinished {
-                            session_id: request.session_id,
-                            id: request.id,
-                            generation: request.generation,
-                            error: Some(error.to_string()),
-                        },
-                    );
+                let history = histories.entry(request.source).or_default();
+                let started = Instant::now();
+                let mut first_visible_ms = None;
+                match translate_one(
+                    model,
+                    ctx,
+                    &request,
+                    history,
+                    &glossary,
+                    &target_language,
+                    &cancel,
+                    |text| {
+                        first_visible_ms.get_or_insert_with(|| started.elapsed().as_millis());
+                        cancel.publish(
+                            &events,
+                            SubtitleEvent::Translation {
+                                session_id: request.session_id,
+                                id: request.id,
+                                generation: request.generation,
+                                text,
+                            },
+                        );
+                    },
+                ) {
+                    Ok(text) => {
+                        tracing::info!(
+                            id = request.id,
+                            elapsed_ms = started.elapsed().as_millis(),
+                            first_visible_ms =
+                                first_visible_ms.unwrap_or_else(|| started.elapsed().as_millis()),
+                            chars = text.chars().count(),
+                            "local translation finished"
+                        );
+                        push_history(history, request.id, request.original, &text);
+                        cancel.publish(
+                            &events,
+                            SubtitleEvent::Translation {
+                                session_id: request.session_id,
+                                id: request.id,
+                                generation: request.generation,
+                                text,
+                            },
+                        );
+                        cancel.publish(
+                            &events,
+                            SubtitleEvent::TranslationFinished {
+                                session_id: request.session_id,
+                                id: request.id,
+                                generation: request.generation,
+                                error: None,
+                            },
+                        );
+                    }
+                    Err(error) => {
+                        tracing::warn!(id = request.id, "local translation failed: {error:#}");
+                        cancel.publish(
+                            &events,
+                            SubtitleEvent::TranslationFinished {
+                                session_id: request.session_id,
+                                id: request.id,
+                                generation: request.generation,
+                                error: Some(error.to_string()),
+                            },
+                        );
+                    }
                 }
             }
-        }
-        Ok(())
-    }) {
+            Ok(())
+        },
+    ) {
         fail_pending(
             &requests,
             &events,
@@ -252,8 +503,8 @@ pub(crate) fn translate_lines(
     glossary: &[GlossaryEntry],
     lines: &[String],
 ) -> Result<Vec<(String, u128)>> {
-    with_loaded_model(model_path, |model, ctx, _, _| {
-        let cancel = TranslationCancel::default();
+    let cancel = TranslationCancel::default();
+    with_loaded_model(model_path, &cancel, |model, ctx, _, _, _| {
         let mut context = Vec::new();
         let mut history = Vec::new();
         let mut results = Vec::with_capacity(lines.len());

@@ -819,14 +819,18 @@ fn run(
     if stop.load(Ordering::Acquire) {
         return Ok(());
     }
+    let asr_is_warm =
+        options.cloud.is_some() || crate::asr::is_cached(options.asr_model, &options.asr_config);
     publish(
         &events,
         SubtitleEvent::Status {
             session_id,
             text: if matches!(options.cloud, Some(CloudOptions::Gemini { .. })) {
                 "正在准备 Gemini 音频服务…"
+            } else if asr_is_warm {
+                "正在启动采集…"
             } else {
-                "正在加载识别模型…"
+                "正在启动监听与识别模型…"
             }
             .into(),
         },
@@ -885,9 +889,11 @@ fn run(
     let worker_stop = stop.clone();
     let worker_events = events.clone();
     let (asr_ready_tx, asr_ready_rx) = std::sync::mpsc::sync_channel(1);
+    let asr_load_guard = (!asr_is_warm).then(crate::asr::begin_loading);
     let worker = std::thread::Builder::new()
         .name("timf-asr".into())
         .spawn(move || {
+            let mut load_guard = asr_load_guard;
             let run = |backend: DecodeBackend<'_>| {
                 let mut speaker = match options.speaker_model.as_ref() {
                     Some(path) if path.is_file() => {
@@ -908,6 +914,9 @@ fn run(
                     }
                     None => None,
                 };
+                // ASR (and optional speaker model) is now ready; release the disk I/O gate
+                // so any deferred local translation model can load without contention.
+                drop(load_guard.take());
                 if asr_ready_tx.send(Ok(())).is_ok() {
                     decode_loop(
                         backend,
@@ -959,11 +968,8 @@ fn run(
     let idle_limit = Duration::from_millis(trailing_silence_ms as u64 + 200);
     let mut captures = Vec::new();
     let result = (|| -> Result<()> {
-        // VAD and ASR (including the actual decoding context) must be ready
-        // before capture starts. The first WASAPI Ready completes the handshake.
-        asr_ready_rx
-            .recv()
-            .context("ASR worker exited during startup")??;
+        // Start WASAPI capture as soon as lightweight TEN-VAD is ready so early speech
+        // is buffered in DecodeQueue while cold ASR initialization finishes in parallel.
         if stop.load(Ordering::Acquire) || finish.load(Ordering::Acquire) {
             return Ok(());
         }
@@ -1003,10 +1009,29 @@ fn run(
         drop(audio_tx);
 
         let mut ids = SegmentIds::default();
-        let mut ready = false;
+        let mut capture_ready = false;
+        let mut asr_ready = false;
+        let mut emitted_ready = false;
         let mut next_audio = None;
         while !stop.load(Ordering::Acquire) {
-            anyhow::ensure!(!worker.is_finished(), "ASR worker exited during capture");
+            if !asr_ready {
+                match asr_ready_rx.try_recv() {
+                    Ok(Ok(())) => {
+                        asr_ready = true;
+                        if capture_ready && !emitted_ready && !finish.load(Ordering::Acquire) {
+                            emitted_ready = true;
+                            publish(&events, SubtitleEvent::Ready { session_id }, &stop);
+                        }
+                    }
+                    Ok(Err(err)) => return Err(err),
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        anyhow::bail!("ASR worker exited during startup");
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                }
+            } else {
+                anyhow::ensure!(!worker.is_finished(), "ASR worker exited during capture");
+            }
             if finish.load(Ordering::Acquire) {
                 for (_, capture) in &captures {
                     capture.stop();
@@ -1036,9 +1061,21 @@ fn run(
                         },
                         &stop,
                     );
-                    if !ready && !finish.load(Ordering::Acquire) {
-                        ready = true;
-                        publish(&events, SubtitleEvent::Ready { session_id }, &stop);
+                    if !capture_ready && !finish.load(Ordering::Acquire) {
+                        capture_ready = true;
+                        if asr_ready {
+                            emitted_ready = true;
+                            publish(&events, SubtitleEvent::Ready { session_id }, &stop);
+                        } else {
+                            publish(
+                                &events,
+                                SubtitleEvent::Status {
+                                    session_id,
+                                    text: "正在监听（识别模型就绪中…）".into(),
+                                },
+                                &stop,
+                            );
+                        }
                     }
                 }
                 Ok(AudioMessage::Samples {
@@ -1126,6 +1163,16 @@ fn run(
         }
         // Graceful finish drains the capture queue before flushing both tails.
         if !stop.load(Ordering::Acquire) {
+            if !asr_ready {
+                match asr_ready_rx.try_recv() {
+                    Ok(Ok(())) => asr_ready = true,
+                    Ok(Err(err)) => return Err(err),
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        anyhow::bail!("ASR worker exited during startup");
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                }
+            }
             for (&source, state) in &mut sources {
                 if state.last_audio_end.is_some() {
                     split_source(source, state, &queue, &mut ids, epoch, false);
@@ -1138,6 +1185,13 @@ fn run(
             && let Some(err) = last_source_error
         {
             anyhow::bail!("{err}");
+        }
+        if !asr_ready && !stop.load(Ordering::Acquire) {
+            match asr_ready_rx.recv() {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => return Err(err),
+                Err(_) => anyhow::bail!("ASR worker exited during startup"),
+            }
         }
         Ok(())
     })();
