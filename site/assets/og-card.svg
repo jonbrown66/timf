@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <rect width="1200" height="630" fill="#141417"/>
+  <rect x="64" y="64" width="1072" height="502" rx="20" fill="#1d1d21" stroke="#2f3138" stroke-width="2"/>
+  <text x="120" y="190" fill="#9b9ca6" font-family="Segoe UI, sans-serif" font-size="24">Windows 10 / 11 x64 · MIT OR Apache-2.0 · Local-first</text>
+  <text x="120" y="290" fill="#f2f2f4" font-family="Segoe UI, sans-serif" font-size="88" font-weight="700">timf</text>
+  <text x="120" y="366" fill="#d0d2dc" font-family="Segoe UI, sans-serif" font-size="38">Real-time bilingual subtitle overlay</text>
+  <text x="120" y="420" fill="#9b9ca6" font-family="Segoe UI, sans-serif" font-size="28">Local ASR · Offline Translation · Speaker Attribution · Markdown/SRT/VTT</text>
+  <rect x="120" y="472" width="240" height="8" rx="4" fill="#1d4ed8"/>
+</svg>

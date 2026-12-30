@@ -1,0 +1,11 @@
+This project is dual-licensed under either of:
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
+- MIT License ([LICENSE-MIT](LICENSE-MIT) or http://opensource.org/licenses/MIT)
+
+at your option.
+
+Note: This license applies only to the source code of `timf` itself.
+Statically linked native dependencies and third-party machine learning models
+downloaded on demand remain subject to their respective licenses as documented
+in THIRD_PARTY_NOTICES.md.

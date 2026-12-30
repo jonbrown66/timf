@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>timf — Windows 实时双语字幕与会议记录工具</title>
+  <meta name="description" content="单文件、本地优先的 Windows 实时双语字幕悬浮窗与会议转写工具。内置 FireRedASR2 / Parakeet / Qwen3-ASR、HY-MT1.5 翻译与 CAM++ 声纹聚类。" />
+  <meta property="og:title" content="timf — Real-time Bilingual Subtitles for Windows" />
+  <meta property="og:description" content="Single-file, local-first subtitle overlay and meeting transcription tool built with Rust, GPUI, sherpa-onnx, and llama.cpp." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://jonbrown66.github.io/timf/" />
+  <meta property="og:image" content="https://jonbrown66.github.io/timf/assets/og-card.png" />
+  <link rel="icon" type="image/png" href="assets/app-icon.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#">
+        <img src="assets/app-icon.png" alt="timf logo" width="28" height="28" />
+        <span>timf</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="#features" data-zh="特性" data-en="Features">特性</a>
+        <a href="#models" data-zh="模型" data-en="Models">模型</a>
+        <a href="#privacy" data-zh="隐私" data-en="Privacy">隐私</a>
+        <a href="#faq" data-zh="FAQ" data-en="FAQ">FAQ</a>
+        <a href="https://github.com/jonbrown66/timf" target="_blank" rel="noreferrer">GitHub</a>
+        <button id="lang-toggle" class="lang-btn" type="button" aria-label="Switch language">EN</button>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <p class="eyebrow" data-zh="Windows 10 / 11 x64 · MIT OR Apache-2.0 · 单文件交付" data-en="Windows 10 / 11 x64 · MIT OR Apache-2.0 · Single Executable">Windows 10 / 11 x64 · MIT OR Apache-2.0 · 单文件交付</p>
+          <h1 data-zh="实时双语字幕，音频留在本地" data-en="Real-time bilingual subtitles, local by default">实时双语字幕，音频留在本地</h1>
+          <p class="lead" data-zh="为会议、直播与技术分享打造的轻量字幕悬浮窗与工作台。内置本地语音识别、离线翻译与声纹聚类，也可随时接入你自己的兼容 API。" data-en="A lightweight subtitle overlay and meeting workbench for calls, streams, and talks. Local ASR, offline translation, and session-local speaker attribution — with optional cloud APIs.">为会议、直播与技术分享打造的轻量字幕悬浮窗与工作台。内置本地语音识别、离线翻译与声纹聚类，也可随时接入你自己的兼容 API。</p>
+          <div class="cta-row">
+            <a class="btn btn-primary" href="https://github.com/jonbrown66/timf/releases" target="_blank" rel="noreferrer" data-zh="下载 Releases（CPU / Vulkan）" data-en="Download Releases (CPU / Vulkan)">下载 Releases（CPU / Vulkan）</a>
+            <a class="btn btn-secondary" href="https://github.com/jonbrown66/timf" target="_blank" rel="noreferrer" data-zh="查看源码" data-en="View Source">查看源码</a>
+          </div>
+          <p class="hero-note" data-zh="发布包不含模型，按需下载并做 SHA-256 校验；零遥测、不后台静默联网。" data-en="Models download on demand with SHA-256 verification. Zero telemetry and no silent background requests.">发布包不含模型，按需下载并做 SHA-256 校验；零遥测、不后台静默联网。</p>
+        </div>
+
+        <div class="overlay-demo" aria-label="Subtitle overlay preview">
+          <div class="demo-bar">
+            <span class="demo-tag" data-zh="LIVE · 双语 · 防共享已开启" data-en="LIVE · Bilingual · Capture-hidden">LIVE · 双语 · 防共享已开启</span>
+            <span class="demo-hint" data-zh="置顶" data-en="Pinned">置顶</span>
+          </div>
+          <div class="demo-lines">
+            <p class="demo-old">We finalized the Windows release checklist and verified every model hash.</p>
+            <p class="demo-old-zh">我们已经敲定了 Windows 发布清单，并校验了全部模型哈希。</p>
+            <p class="demo-live-en">Audio stays on your device unless you choose a cloud endpoint.</p>
+            <p class="demo-live-zh">除非你主动配置云端接口，否则音频留在本地。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="features" class="section">
+      <div class="container">
+        <h2 data-zh="核心能力" data-en="Core Capabilities">核心能力</h2>
+        <div class="card-grid">
+          <article class="card">
+            <h3 data-zh="透明悬浮字幕窗" data-en="Floating Live Overlay">透明悬浮字幕窗</h3>
+            <p data-zh="置顶、可锁定位置与尺寸，支持双语 / 纯中文 / 纯原文，并可一键对共享屏幕与录屏隐藏。" data-en="Always-on-top lockable overlay with bilingual, translated, or original-only modes plus optional screen-share hiding.">置顶、可锁定位置与尺寸，支持双语 / 纯中文 / 纯原文，并可一键对共享屏幕与录屏隐藏。</p>
+          </article>
+          <article class="card">
+            <h3 data-zh="双路会议工作台" data-en="Dual-Channel Workbench">双路会议工作台</h3>
+            <p data-zh="WASAPI 系统声 + 麦克风独立 VAD 切段，时间轴持久化、搜索编辑、自动纪要与 Markdown / SRT / VTT 导出。" data-en="Independent WASAPI loopback and microphone capture with timeline persistence, search, editing, summaries, and Markdown / SRT / VTT export.">WASAPI 系统声 + 麦克风独立 VAD 切段，时间轴持久化、搜索编辑、自动纪要与 Markdown / SRT / VTT 导出。</p>
+          </article>
+          <article class="card">
+            <h3 data-zh="本地声纹归属" data-en="Local Speaker Attribution">本地声纹归属</h3>
+            <p data-zh="内置 3D-Speaker CAM++（约 27 MB），仅在当前会话内匿名聚类，支持改名、单条修正与合并。" data-en="Optional 3D-Speaker CAM++ (~27 MB) clusters voices anonymously within each session with rename and merge support.">内置 3D-Speaker CAM++（约 27 MB），仅在当前会话内匿名聚类，支持改名、单条修正与合并。</p>
+          </article>
+          <article class="card">
+            <h3 data-zh="本地与云端自由切换" data-en="Local or Custom API">本地与云端自由切换</h3>
+            <p data-zh="支持离线 FireRedASR2 / Parakeet / Qwen3-ASR 与 HY-MT1.5 翻译，或接入 OpenAI / Gemini 兼容服务。" data-en="Run FireRedASR2, Parakeet, Qwen3-ASR, and HY-MT1.5 offline, or plug in OpenAI / Gemini compatible APIs.">支持离线 FireRedASR2 / Parakeet / Qwen3-ASR 与 HY-MT1.5 翻译，或接入 OpenAI / Gemini 兼容服务。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="models" class="section section-alt">
+      <div class="container">
+        <h2 data-zh="模型与方案对比" data-en="Models & Positioning">模型与方案对比</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th data-zh="模型" data-en="Model">模型</th>
+                <th data-zh="类别" data-en="Role">类别</th>
+                <th data-zh="体积" data-en="Size">体积</th>
+                <th data-zh="适用场景" data-en="Best For">适用场景</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>TEN-VAD</td>
+                <td>VAD</td>
+                <td>324 KB</td>
+                <td data-zh="本地低延迟语音切段" data-en="Low-latency speech segmentation">本地低延迟语音切段</td>
+              </tr>
+              <tr>
+                <td>FireRedASR2 CTC INT8</td>
+                <td>ASR</td>
+                <td>~740 MB</td>
+                <td data-zh="中英混说默认推荐" data-en="Default fast zh/en recognition">中英混说默认推荐</td>
+              </tr>
+              <tr>
+                <td>Parakeet TDT 0.6B v3</td>
+                <td>ASR</td>
+                <td>~640 MB</td>
+                <td data-zh="英文 / 欧语极速自带标点" data-en="Fast EN/EU with punctuation">英文 / 欧语极速自带标点</td>
+              </tr>
+              <tr>
+                <td>Qwen3-ASR 0.6B / 1.7B</td>
+                <td>ASR</td>
+                <td>~1.0 / 2.4 GB</td>
+                <td data-zh="多语与中文方言高精" data-en="Multilingual & Chinese dialects">多语与中文方言高精</td>
+              </tr>
+              <tr>
+                <td>HY-MT1.5 1.8B (GGUF)</td>
+                <td data-zh="本地翻译" data-en="Translation">本地翻译</td>
+                <td>1.1–1.8 GB</td>
+                <td data-zh="离线翻译、支持术语表" data-en="Offline translation with glossary">离线翻译、支持术语表</td>
+              </tr>
+              <tr>
+                <td>3D-Speaker CAM++</td>
+                <td data-zh="声纹" data-en="Speaker">声纹</td>
+                <td>~27 MB</td>
+                <td data-zh="会话内匿名说话人区分" data-en="Anonymous session-local clustering">会话内匿名说话人区分</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 class="subhead" data-zh="与常见工具的差异" data-en="How timf Compares">与常见工具的差异</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th data-zh="特性" data-en="Feature">特性</th>
+                <th>timf</th>
+                <th>Windows Live Captions</th>
+                <th>Whisper Desktop</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td data-zh="实时双语翻译" data-en="Live bilingual translation">实时双语翻译</td>
+                <td class="yes" data-zh="本地 / 云端均支持" data-en="Local & API">本地 / 云端均支持</td>
+                <td data-zh="部分设备/语种" data-en="Limited">部分设备/语种</td>
+                <td data-zh="以转写为主" data-en="Transcription first">以转写为主</td>
+              </tr>
+              <tr>
+                <td data-zh="会议记录与纪要" data-en="Workbench & summaries">会议记录与纪要</td>
+                <td class="yes" data-zh="双路 + 纪要 + 导出" data-en="Dual-channel + notes">双路 + 纪要 + 导出</td>
+                <td data-zh="无" data-en="No">无</td>
+                <td data-zh="离线文件为主" data-en="Mostly batch">离线文件为主</td>
+              </tr>
+              <tr>
+                <td data-zh="说话人聚类" data-en="Speaker attribution">说话人聚类</td>
+                <td class="yes">CAM++ (~27 MB)</td>
+                <td data-zh="无" data-en="No">无</td>
+                <td data-zh="需额外管线" data-en="Extra setup">需额外管线</td>
+              </tr>
+              <tr>
+                <td data-zh="共享屏幕隐藏" data-en="Hide in screen share">共享屏幕隐藏</td>
+                <td class="yes" data-zh="支持" data-en="Built in">支持</td>
+                <td data-zh="无" data-en="No">无</td>
+                <td data-zh="无悬浮窗" data-en="No overlay">无悬浮窗</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="privacy" class="section">
+      <div class="container split-grid">
+        <div>
+          <h2 data-zh="隐私与完整性校验" data-en="Privacy & Verification">隐私与完整性校验</h2>
+          <ul class="clean-list">
+            <li data-zh="所有音频默认仅在本机内存处理，不上传至任何第三方服务器。" data-en="Audio is processed in local memory by default with zero telemetry.">所有音频默认仅在本机内存处理，不上传至任何第三方服务器。</li>
+            <li data-zh="API Key 存入 Windows 凭据管理器，永不写入 TOML 配置或日志。" data-en="API keys are kept in Windows Credential Manager, never in config files or logs.">API Key 存入 Windows 凭据管理器，永不写入 TOML 配置或日志。</li>
+            <li data-zh="模型与版本检查仅在你明确点击时发起，并强制 HTTPS 与 SHA-256 校验。" data-en="Model downloads and update checks run only on explicit user action over HTTPS.">模型与版本检查仅在你明确点击时发起，并强制 HTTPS 与 SHA-256 校验。</li>
+          </ul>
+        </div>
+        <div class="code-card">
+          <div class="code-head">
+            <span data-zh="PowerShell 校验示例" data-en="PowerShell Hash Check">PowerShell 校验示例</span>
+            <button id="copy-cmd" class="copy-btn" type="button" data-zh="复制" data-en="Copy">复制</button>
+          </div>
+          <pre><code id="hash-cmd">Get-FileHash .\timf.exe -Algorithm SHA256</code></pre>
+          <p class="code-note" data-zh="未签名单文件若触发 SmartScreen，核对 SHA256SUMS.txt 后点击「更多信息 → 仍要运行」。" data-en="If unsigned binary triggers SmartScreen, match SHA256SUMS.txt and click More info → Run anyway.">未签名单文件若触发 SmartScreen，核对 SHA256SUMS.txt 后点击「更多信息 → 仍要运行」。</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="faq" class="section section-alt">
+      <div class="container faq-list">
+        <h2 data-zh="常见问题" data-en="FAQ">常见问题</h2>
+        <details open>
+          <summary data-zh="怎么快速控制开始、暂停和悬浮窗？" data-en="How do I control capture and the overlay?">怎么快速控制开始、暂停和悬浮窗？</summary>
+          <p data-zh="直接点击主界面工具栏或右下角系统托盘图标菜单即可。为避免与其他软件冲突，已移除全局快捷键。" data-en="Use the main toolbar or the system tray icon menu. Global hotkeys are intentionally not registered to avoid conflicts with other apps.">直接点击主界面工具栏或右下角系统托盘图标菜单即可。为避免与其他软件冲突，已移除全局快捷键。</p>
+        </details>
+        <details>
+          <summary data-zh="CPU 版和 Vulkan 版怎么选？" data-en="CPU vs. Vulkan build?">CPU 版和 Vulkan 版怎么选？</summary>
+          <p data-zh="两版都是单文件 timf.exe。需要用显卡加速 Qwen3-ASR 或本地 HY-MT1.5 翻译时选 Vulkan 版（使用驱动自带 Vulkan）；异常时自动回退 CPU，也可设 TIMF_CPU_ONLY=1。" data-en="Both ship as a single timf.exe. Pick Vulkan to accelerate Qwen3-ASR and local HY-MT1.5 using your GPU driver's loader; it falls back to CPU automatically or with TIMF_CPU_ONLY=1.">两版都是单文件 timf.exe。需要用显卡加速 Qwen3-ASR 或本地 HY-MT1.5 翻译时选 Vulkan 版（使用驱动自带 Vulkan）；异常时自动回退 CPU，也可设 TIMF_CPU_ONLY=1。</p>
+        </details>
+        <details>
+          <summary data-zh="遇到问题如何提交日志？" data-en="How do I share diagnostics?">遇到问题如何提交日志？</summary>
+          <p data-zh="打开「设置 → 关于与诊断」，点击「复制诊断信息」并附上 %APPDATA%\timf\logs\ 下最新日志（不含 API Key 与会议内容）。" data-en="Open Settings → About & Diagnostics, copy the sanitized summary, and attach the latest file under %APPDATA%\timf\logs\.">打开「设置 → 关于与诊断」，点击「复制诊断信息」并附上 %APPDATA%\timf\logs\ 下最新日志（不含 API Key 与会议内容）。</p>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>timf · MIT OR Apache-2.0</span>
+      <div class="footer-links">
+        <a href="https://github.com/jonbrown66/timf/blob/main/PRIVACY.md" target="_blank" rel="noreferrer" data-zh="隐私" data-en="Privacy">隐私</a>
+        <a href="https://github.com/jonbrown66/timf/blob/main/SECURITY.md" target="_blank" rel="noreferrer" data-zh="安全" data-en="Security">安全</a>
+        <a href="https://github.com/jonbrown66/timf/blob/main/THIRD_PARTY_NOTICES.md" target="_blank" rel="noreferrer" data-zh="第三方声明" data-en="Notices">第三方声明</a>
+        <a href="https://github.com/jonbrown66/timf/issues" target="_blank" rel="noreferrer">Issues</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

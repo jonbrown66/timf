@@ -1,0 +1,46 @@
+name: Bug Report
+description: Report a crash, audio/subtitle bug, or unexpected behavior
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please paste sanitized diagnostics from **Settings → About & Diagnostics** rather than API keys or private audio.
+  - type: input
+    id: version
+    attributes:
+      label: timf version & build variant
+      placeholder: e.g. v0.1.0 (CPU / Vulkan)
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Windows version & GPU (if Vulkan)
+      placeholder: e.g. Windows 11 24H2 / RTX 4060
+    validations:
+      required: true
+  - type: dropdown
+    id: engine
+    attributes:
+      label: ASR / Translation setup
+      options:
+        - FireRedASR2 + Local HY-MT1.5
+        - FireRedASR2 + Online API
+        - Parakeet TDT v3
+        - Qwen3-ASR (0.6B / 1.7B)
+        - Custom Recognition API
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce & actual vs. expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized diagnostics / relevant log lines (%APPDATA%\timf\logs\)
+      render: text

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private Report)
+    url: https://github.com/jonbrown66/timf/security/advisories/new
+    about: Please do not disclose security vulnerabilities in public issues.
+  - name: Questions & Discussions
+    url: https://github.com/jonbrown66/timf/discussions
+    about: Ask setup questions or share model benchmarks with the community.

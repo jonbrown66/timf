@@ -1,0 +1,152 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+env:
+  CARGO_TERM_COLOR: always
+  SHERPA_ARCHIVE_NAME: sherpa-onnx-v2.0.1-win-x64-static-MT-Release-lib.tar.bz2
+  SHERPA_ARCHIVE_URL: https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.1/sherpa-onnx-v2.0.1-win-x64-static-MT-Release-lib.tar.bz2
+  SHERPA_ARCHIVE_SHA256: 23e7b986b197eda0bbc47ff3d7d5c87afd6ef2b9077214ba26b0f1ec52ef0e66
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - name: Configure Git longpaths
+        run: git config --global core.longpaths true
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Install libclang for llama.cpp bindgen
+        shell: pwsh
+        run: |
+          python -m pip install --user libclang
+          $pySite = python -c "import site; print(site.USER_SITE)"
+          $libclangDir = Join-Path $pySite "clang\native"
+          if (-not (Test-Path (Join-Path $libclangDir "libclang.dll"))) {
+            throw "libclang.dll not found under $libclangDir"
+          }
+          "LIBCLANG_PATH=$libclangDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Cache sherpa-onnx archive and cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            sherpa-cache/
+            target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Fetch and verify sherpa-onnx prebuilt archive
+        shell: pwsh
+        run: |
+          $cacheDir = Join-Path $env:GITHUB_WORKSPACE "sherpa-cache"
+          New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
+          $archivePath = Join-Path $cacheDir $env:SHERPA_ARCHIVE_NAME
+          if (-not (Test-Path $archivePath)) {
+            Invoke-WebRequest -Uri $env:SHERPA_ARCHIVE_URL -OutFile $archivePath
+          }
+          $actual = (Get-FileHash -Path $archivePath -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $env:SHERPA_ARCHIVE_SHA256) {
+            Remove-Item $archivePath -Force -ErrorAction SilentlyContinue
+            throw "SHA-256 mismatch for $($env:SHERPA_ARCHIVE_NAME): expected $($env:SHERPA_ARCHIVE_SHA256), got $actual"
+          }
+          "SHERPA_ONNX_ARCHIVE_DIR=$cacheDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Run clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Run tests
+        run: cargo test --all-targets --locked
+
+      - name: Verify release build
+        run: cargo build --release --locked
+
+  windows-vulkan:
+    runs-on: windows-latest
+    steps:
+      - name: Configure Git longpaths
+        run: git config --global core.longpaths true
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Vulkan SDK
+        uses: humbletim/install-vulkan-sdk@v1.1.1
+        with:
+          version: latest
+          cache: true
+
+      - name: Install libclang for llama.cpp bindgen
+        shell: pwsh
+        run: |
+          python -m pip install --user libclang
+          $pySite = python -c "import site; print(site.USER_SITE)"
+          $libclangDir = Join-Path $pySite "clang\native"
+          if (-not (Test-Path (Join-Path $libclangDir "libclang.dll"))) {
+            throw "libclang.dll not found under $libclangDir"
+          }
+          "LIBCLANG_PATH=$libclangDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Cache sherpa-onnx archive and cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            sherpa-cache/
+            target/
+          key: ${{ runner.os }}-vulkan-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-vulkan-cargo-
+
+      - name: Fetch and verify sherpa-onnx prebuilt archive
+        shell: pwsh
+        run: |
+          $cacheDir = Join-Path $env:GITHUB_WORKSPACE "sherpa-cache"
+          New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
+          $archivePath = Join-Path $cacheDir $env:SHERPA_ARCHIVE_NAME
+          if (-not (Test-Path $archivePath)) {
+            Invoke-WebRequest -Uri $env:SHERPA_ARCHIVE_URL -OutFile $archivePath
+          }
+          $actual = (Get-FileHash -Path $archivePath -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $env:SHERPA_ARCHIVE_SHA256) {
+            Remove-Item $archivePath -Force -ErrorAction SilentlyContinue
+            throw "SHA-256 mismatch for $($env:SHERPA_ARCHIVE_NAME): expected $($env:SHERPA_ARCHIVE_SHA256), got $actual"
+          }
+          "SHERPA_ONNX_ARCHIVE_DIR=$cacheDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Check Vulkan feature build
+        run: cargo check --features vulkan --locked
+
+  dependency-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run cargo-deny
+        uses: EmbarkStudios/cargo-deny-action@v2

@@ -1,0 +1,187 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+env:
+  CARGO_TERM_COLOR: always
+  SHERPA_ARCHIVE_NAME: sherpa-onnx-v2.0.1-win-x64-static-MT-Release-lib.tar.bz2
+  SHERPA_ARCHIVE_URL: https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.1/sherpa-onnx-v2.0.1-win-x64-static-MT-Release-lib.tar.bz2
+  SHERPA_ARCHIVE_SHA256: 23e7b986b197eda0bbc47ff3d7d5c87afd6ef2b9077214ba26b0f1ec52ef0e66
+
+jobs:
+  build-cpu:
+    runs-on: windows-latest
+    steps:
+      - name: Configure Git longpaths
+        run: git config --global core.longpaths true
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Install libclang
+        shell: pwsh
+        run: |
+          python -m pip install --user libclang
+          $pySite = python -c "import site; print(site.USER_SITE)"
+          $libclangDir = Join-Path $pySite "clang\native"
+          "LIBCLANG_PATH=$libclangDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Cache cargo and sherpa-onnx
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            sherpa-cache/
+            target/
+          key: release-cpu-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Fetch and verify sherpa-onnx
+        shell: pwsh
+        run: |
+          $cacheDir = Join-Path $env:GITHUB_WORKSPACE "sherpa-cache"
+          New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
+          $archivePath = Join-Path $cacheDir $env:SHERPA_ARCHIVE_NAME
+          if (-not (Test-Path $archivePath)) {
+            Invoke-WebRequest -Uri $env:SHERPA_ARCHIVE_URL -OutFile $archivePath
+          }
+          $actual = (Get-FileHash -Path $archivePath -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $env:SHERPA_ARCHIVE_SHA256) {
+            throw "SHA-256 mismatch for $($env:SHERPA_ARCHIVE_NAME)"
+          }
+          "SHERPA_ONNX_ARCHIVE_DIR=$cacheDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Package CPU build
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts/package.ps1 -Out dist-cpu
+          $zip = "timf-${{ github.ref_name }}-windows-x64-cpu.zip"
+          Compress-Archive -Path dist-cpu\* -DestinationPath $zip -Force
+          $hash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  $zip" | Out-File -FilePath SHA256SUMS-cpu.txt -Encoding ascii
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "timf-${{ github.ref_name }}-windows-x64-cpu.zip"
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: cpu-release
+          path: |
+            timf-${{ github.ref_name }}-windows-x64-cpu.zip
+            dist-cpu/timf.exe
+            dist-cpu/SHA256SUMS.txt
+            SHA256SUMS-cpu.txt
+
+  build-vulkan:
+    runs-on: windows-latest
+    steps:
+      - name: Configure Git longpaths
+        run: git config --global core.longpaths true
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Vulkan SDK
+        uses: humbletim/install-vulkan-sdk@v1.1.1
+        with:
+          version: latest
+          cache: true
+
+      - name: Install libclang
+        shell: pwsh
+        run: |
+          python -m pip install --user libclang
+          $pySite = python -c "import site; print(site.USER_SITE)"
+          $libclangDir = Join-Path $pySite "clang\native"
+          "LIBCLANG_PATH=$libclangDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Cache cargo and sherpa-onnx
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            sherpa-cache/
+            target/
+          key: release-vulkan-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Fetch and verify sherpa-onnx
+        shell: pwsh
+        run: |
+          $cacheDir = Join-Path $env:GITHUB_WORKSPACE "sherpa-cache"
+          New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
+          $archivePath = Join-Path $cacheDir $env:SHERPA_ARCHIVE_NAME
+          if (-not (Test-Path $archivePath)) {
+            Invoke-WebRequest -Uri $env:SHERPA_ARCHIVE_URL -OutFile $archivePath
+          }
+          $actual = (Get-FileHash -Path $archivePath -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $env:SHERPA_ARCHIVE_SHA256) {
+            throw "SHA-256 mismatch for $($env:SHERPA_ARCHIVE_NAME)"
+          }
+          "SHERPA_ONNX_ARCHIVE_DIR=$cacheDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Package Vulkan build
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts/package.ps1 -Out dist-vulkan -Vulkan
+          $zip = "timf-${{ github.ref_name }}-windows-x64-vulkan.zip"
+          Compress-Archive -Path dist-vulkan\* -DestinationPath $zip -Force
+          $hash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  $zip" | Out-File -FilePath SHA256SUMS-vulkan.txt -Encoding ascii
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "timf-${{ github.ref_name }}-windows-x64-vulkan.zip"
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: vulkan-release
+          path: |
+            timf-${{ github.ref_name }}-windows-x64-vulkan.zip
+            SHA256SUMS-vulkan.txt
+
+  publish-release:
+    needs: [build-cpu, build-vulkan]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          files: |
+            artifacts/cpu-release/*.zip
+            artifacts/cpu-release/timf.exe
+            artifacts/cpu-release/SHA256SUMS*.txt
+            artifacts/vulkan-release/*.zip
+            artifacts/vulkan-release/SHA256SUMS*.txt

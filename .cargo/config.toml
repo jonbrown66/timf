@@ -1,0 +1,15 @@
+# llama.cpp is built from source during `cargo build`; these settings keep it
+# link-compatible with the static sherpa-onnx prebuilt libraries.
+[net]
+# The llama.cpp git dependency contains paths beyond the Windows limit unless
+# the git CLI performs the checkout (with `git config core.longpaths true`).
+git-fetch-with-cli = true
+
+[build]
+# sherpa-onnx ships static-MT prebuilt libraries, so every C/C++ dependency and
+# the Rust binary itself must use the static MSVC runtime.
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[env]
+# Forwarded to CMake by llama-cpp-sys-2; must match `crt-static` above.
+CMAKE_MSVC_RUNTIME_LIBRARY = "MultiThreaded"

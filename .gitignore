@@ -1,0 +1,16 @@
+/target
+/models
+/dist
+/.impeccable
+/.vscode
+/.idea
+/site/dist
+
+*.part
+*.state
+*.out
+*.log
+*.bak
+*.pdb
+.DS_Store
+Thumbs.db
