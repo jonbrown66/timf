@@ -76,7 +76,7 @@ jobs:
           "$hash  $zip" | Out-File -FilePath SHA256SUMS-cpu.txt -Encoding ascii
 
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: "timf-${{ github.ref_name }}-windows-x64-cpu.zip"
 
@@ -153,7 +153,7 @@ jobs:
           "$hash  $zip" | Out-File -FilePath SHA256SUMS-vulkan.txt -Encoding ascii
 
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: "timf-${{ github.ref_name }}-windows-x64-vulkan.zip"
 
